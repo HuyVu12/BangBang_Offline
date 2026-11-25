@@ -240,6 +240,10 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    # Canvas artwork loads its bitmaps as separate files; the stdlib default
+    # backlog of 5 can refuse bursts of parallel browser connections.
+    request_queue_size = 128
+
     def handle_error(self, request, client_address):
         log.exception('[http] Request failed from %s', client_address)
 
