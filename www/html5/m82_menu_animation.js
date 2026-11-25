@@ -2,7 +2,7 @@ import {assetImage,element} from './m8_ui_helpers.js';
 import {M82OriginalMenuMovie} from './m82_swf_player.js';
 
 /** Movie roots without animated children use lossless browser image playback.
- * Nested timelines use the exact decoded SWF in a pinned, offline asset player.
+ * Nested timelines play the converted original SWF in the canvas artwork player.
  * The original PNG/WebP remains the fallback if that player is unavailable.
  */
 export function menuMovieSource(asset,{animate=true,enabled=true,reducedMotion=false,visible=true}={}) {
@@ -99,9 +99,8 @@ export class M82MenuAnimations {
   }
   setEnabled(enabled) {this.enabled=Boolean(enabled);this.refresh();}
   beforeReparent(root) {
-    // A standard DOM move disconnects Ruffle's custom element and destroys its
-    // player synchronously. Callers without state-preserving moveBefore must
-    // explicitly rebuild it after attaching, rather than keep a blank instance.
+    // Callers that move artwork without state-preserving moveBefore rebuild it
+    // after attaching; stop the old playback so it restarts cleanly there.
     for(const item of this.items.values())if(root===item.host||root.contains?.(item.host))item.movie?.stop();
   }
   release(host) {

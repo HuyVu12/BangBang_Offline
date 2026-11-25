@@ -570,9 +570,9 @@ def _bitmap(code: int, body: bytes, tables) -> dict:
         a = Image.frombytes('L', img.size, alpha[:img.width * img.height])
         if a.getextrema() == (255, 255):
             return dict(kind='jpeg', data=data)
-        # Flash stores JPEG3 colour premultiplied by its alpha plane.
-        rgba = Image.merge('RGBA', (*img.split(), a))
-        return dict(kind='image', img=_unpremultiply(rgba))
+        # Flash stores JPEG3 colour premultiplied by its alpha plane; the
+        # player unpremultiplies when it combines the two at load time.
+        return dict(kind='jpeg+alpha', data=data, alpha=a)
     # lossless
     fmt, w, h = body[2], *struct.unpack_from('<HH', body, 3)
     alpha = code == 36

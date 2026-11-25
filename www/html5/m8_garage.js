@@ -97,9 +97,8 @@ function textBlock(text, x, y, width, extra = {}) {
   return node;
 }
 
-// Rebuild ordinary controls while retaining the ancestors of cached artwork.
-// Even Element.moveBefore can run a custom element's disconnect callbacks when
-// that element has no connectedMoveCallback. Ruffle must remain attached.
+// Rebuild ordinary controls while retaining the ancestors of cached artwork,
+// so playing artwork keeps its state instead of restarting.
 function retainArtwork(parent, next, records, animations) {
   const desired=[...next.childNodes].map(child=>{
     const direct=records.find(record=>record.placeholder===child);

@@ -4,14 +4,31 @@
  * three audited frame scripts are reproduced from a fixed data descriptor.
  */
 const INDEX_URL='/html5/assets_canvas/index.json';
-const INDEX_SHA256='8af001d2f816517057cf4461eb29c4fb9669a62b0109bdb59579203067d14904';
+const INDEX_SHA256='4c6f34acd0a1dd1f462ddd27abbad72a1c0568ce095b75f26642d170708583f7';
 const FORMAT='bb-canvas-movie/1';
 const TWIPS=20;
+// Root-level effect movies blend with the page beneath their canvas.
+const CSS_BLEND=Object.freeze({multiply:'multiply',screen:'screen',lighten:'lighten',darken:'darken',
+  difference:'difference',add:'plus-lighter',overlay:'overlay',hardlight:'hard-light'});
 const BLEND_OPS=Object.freeze({normal:'source-over',layer:'source-over',multiply:'multiply',screen:'screen',
   lighten:'lighten',darken:'darken',difference:'difference',add:'lighter',overlay:'overlay',hardlight:'hard-light'});
 
 let indexPromise;
+// Decoded bitmaps and parsed movies are shared while any player uses them and
+// released to the garbage collector afterwards (WeakRef), so long sessions do
+// not accumulate every artwork ever shown.
 const bitmapCache=new Map();
+const definitionCache=new Map();
+function cached(cache,key,load) {
+  const slot=cache.get(key);
+  if(slot?.pending)return slot.pending;
+  const value=slot?.ref.deref();
+  if(value)return Promise.resolve(value);
+  const pending=load().then(result=>{cache.set(key,{ref:new WeakRef(result)});return result;},
+    error=>{cache.delete(key);throw error;});
+  cache.set(key,{pending});
+  return pending;
+}
 
 async function sha256Hex(data) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -37,37 +54,71 @@ function canvasIndex() {
     return doc.movies;
   })().catch(error=>{indexPromise=null;throw error;});
 }
-function loadBitmap(entry,signal) {
-  let pending=bitmapCache.get(entry.sha256);
-  if(!pending) {
-    pending=(async()=>{
-      const url=localUrl(entry.url,'/html5/assets_canvas/bitmaps/');
-      const data=await verifiedFetch(url,entry.sha256,entry.bytes,signal);
-      const type=url.pathname.endsWith('.jpg')?'image/jpeg':'image/webp';
-      return createImageBitmap(new Blob([data],{type}),{premultiplyAlpha:'premultiply',colorSpaceConversion:'none'});
-    })();
-    bitmapCache.set(entry.sha256,pending);
-    pending.catch(()=>bitmapCache.delete(entry.sha256));
-  }
-  return pending;
+async function decodeImage(entry) {
+  const url=localUrl(entry.url,'/html5/assets_canvas/bitmaps/');
+  const data=await verifiedFetch(url,entry.sha256,entry.bytes);
+  const type=url.pathname.endsWith('.jpg')?'image/jpeg':'image/webp';
+  return createImageBitmap(new Blob([data],{type}),{premultiplyAlpha:'premultiply',colorSpaceConversion:'none'});
 }
-
-/** Fetch + verify a converted movie by the sha256 of its original SWF. */
-export async function loadCanvasMovie(swfSha256,signal) {
+/** JPEG3: original JPEG colour (premultiplied by Flash) + separate alpha mask. */
+async function combineAlpha(colorEntry,alphaEntry) {
+  const [color,mask]=await Promise.all([decodeImage(colorEntry),decodeImage(alphaEntry)]);
+  const w=color.width,h=color.height;
+  if(mask.width!==w||mask.height!==h)throw new Error('Menu artwork alpha size mismatch.');
+  const c=new OffscreenCanvas(w,h).getContext('2d',{willReadFrequently:true});
+  c.drawImage(color,0,0);const image=c.getImageData(0,0,w,h),px=image.data;
+  c.clearRect(0,0,w,h);c.drawImage(mask,0,0);const alpha=c.getImageData(0,0,w,h).data;
+  color.close();mask.close();
+  for(let i=0;i<px.length;i+=4) {
+    const a=alpha[i+3];
+    if(!a){px[i]=px[i+1]=px[i+2]=px[i+3]=0;continue;}
+    if(a<255) {
+      const half=a>>1;
+      px[i]=Math.min(255,((px[i]*255+half)/a)|0);
+      px[i+1]=Math.min(255,((px[i+1]*255+half)/a)|0);
+      px[i+2]=Math.min(255,((px[i+2]*255+half)/a)|0);
+    }
+    px[i+3]=a;
+  }
+  c.putImageData(image,0,0);
+  return createImageBitmap(c.canvas);
+}
+/** Shared across movies, so never tied to one caller's abort signal. */
+function loadBitmap(entry) {
+  const key=entry.alpha?`${entry.sha256}+${entry.alpha.sha256}`:entry.sha256;
+  return cached(bitmapCache,key,()=>entry.alpha?combineAlpha(entry,entry.alpha):decodeImage(entry));
+}
+async function loadDefinition(swfSha256) {
   const movies=await canvasIndex();
   const entry=movies[swfSha256];
   if(!entry)throw new Error('Menu artwork was not converted.');
   const url=localUrl(entry.url,'/html5/assets_canvas/movies/');
-  const doc=JSON.parse(new TextDecoder().decode(await verifiedFetch(url,entry.sha256,entry.bytes,signal)));
+  const doc=JSON.parse(new TextDecoder().decode(await verifiedFetch(url,entry.sha256,entry.bytes)));
   if(doc.format!==FORMAT||doc.source?.sha256!==swfSha256)throw new Error('Unexpected menu artwork data.');
   const ids=Object.keys(doc.bitmaps);
-  const images=await Promise.all(ids.map(id=>loadBitmap(doc.bitmaps[id],signal)));
-  const bitmaps=new Map(ids.map((id,i)=>[Number(id),images[i]]));
-  return new MovieDefinition(doc,bitmaps);
+  const images=await Promise.all(ids.map(id=>loadBitmap(doc.bitmaps[id])));
+  return new MovieDefinition(doc,new Map(ids.map((id,i)=>[Number(id),images[i]])));
+}
+
+/** Fetch + verify a converted movie by the sha256 of its original SWF. */
+export async function loadCanvasMovie(swfSha256,signal) {
+  const definition=await cached(definitionCache,swfSha256,()=>loadDefinition(swfSha256));
+  signal?.throwIfAborted();
+  return definition;
 }
 
 // ---------------------------------------------------------------- definition
 
+/** Gradient fills draw their outline in gradient space (built once), so the
+ * gradient is painted with the context transform alone: no clip per draw. */
+function gradientPath(style,path) {
+  if(!'lrf'.includes(style[0]))return null;
+  const [a,b,c,d,e,f]=style[1],det=a*d-b*c;
+  if(!det)return null;
+  const inv=new DOMMatrix([d/det,-b/det,-c/det,a/det,(c*f-d*e)/det,(b*e-a*f)/det]);
+  const out=new Path2D();out.addPath(path,inv);
+  return out;
+}
 function buildPath(cmds) {
   const path=new Path2D();
   for(let i=0;i<cmds.length;) {
@@ -79,6 +130,7 @@ function buildPath(cmds) {
   return path;
 }
 
+let entryIds=0;
 /** Per-frame display lists, built once. An entry keeps its birth frame so a
  * placement that survives (same depth, same character, never replaced) keeps
  * its child timeline, exactly as the Flash timeline does when it loops. */
@@ -96,6 +148,7 @@ function buildStates(timeline) {
           :{d:op.d,c:op.c,b:f,m:null,x:null,k:0,n:null,F:null,B:null,v:1,h:op.h};
       } else if(prev)entry={...prev};
       else continue;
+      entry.id=++entryIds;  // identifies one exact set of placement properties
       if(op.m)entry.m=op.m;
       if(op.x)entry.x=op.x;
       if('k' in op)entry.k=op.k;
@@ -116,13 +169,21 @@ class MovieDefinition {
     this.shapes=new Map();
     for(const [id,shape] of Object.entries(doc.shapes)) {
       this.shapes.set(Number(id),{bounds:shape.b,groups:shape.g.map(group=>({
-        fills:group.f.map(([style,cmds])=>({style,path:buildPath(cmds)})),
+        fills:group.f.map(([style,cmds])=>{const path=buildPath(cmds);return {style,path,gpath:gradientPath(style,path)};}),
         lines:group.l.map(([style,cmds])=>({style,path:buildPath(cmds)})),
       }))});
     }
     this.sprites=new Map();
     for(const [id,sprite] of Object.entries(doc.sprites))this.sprites.set(Number(id),this.timeline(sprite,String(id)));
     this.root=this.timeline(doc.root,'root');
+    const visit=(t,seen)=>{
+      if(t.static!==undefined)return t.static;
+      if(seen.has(t))return false;seen.add(t);
+      t.static=t.n===1&&!t.scripts&&t.states[0].every(e=>e.h===undefined&&(this.shapes.has(e.c)||(this.sprites.has(e.c)&&visit(this.sprites.get(e.c),seen))));
+      return t.static;
+    };
+    for(const t of this.sprites.values())visit(t,new Set());
+    visit(this.root,new Set());
   }
   timeline(t,key) {
     const scripts=this.script?.frames?.[key]||null;
@@ -167,7 +228,8 @@ class Clip {
 
 // ---------------------------------------------------------------- rendering
 
-const IDENTITY_CX=null;
+const FILTER_CACHE_PIXELS=4e6;    // about 16 MB of cached filter layers per movie
+const MAX_LAYER_PIXELS=16e6;
 function mul(p,m) {
   if(!m)return p;
   return [p[0]*m[0]+p[2]*m[1],p[1]*m[0]+p[3]*m[1],p[0]*m[2]+p[2]*m[3],p[1]*m[2]+p[3]*m[3],
@@ -191,11 +253,56 @@ function transformBounds(b,m) {
 }
 function union(a,b){return !a?b:!b?a:[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];}
 
+// ---------------------------------------------------------------- colour on the GPU
+
+const SVG_NS='http://www.w3.org/2000/svg';
+const isColorCx=cx=>Boolean(cx&&(cx[0]!==1||cx[1]!==1||cx[2]!==1||cx[4]||cx[5]||cx[6]||cx[7]));
+let urlFilterSupport;
+/** Colour transforms and colour-matrix filters run as SVG feColorMatrix
+ * canvas filters (no pixel readback) where the browser supports url() filters
+ * on 2D canvases; otherwise the CPU fallbacks below are used. */
+function urlFiltersSupported() {
+  if(urlFilterSupport!==undefined)return urlFilterSupport;
+  urlFilterSupport=false;
+  try {
+    const url=colorFilter([0,0,1,0,0, 0,1,0,0,0, 1,0,0,0,0, 0,0,0,1,0]);
+    const c=document.createElement('canvas');c.width=c.height=2;
+    const x=c.getContext('2d',{willReadFrequently:true});
+    const s=new OffscreenCanvas(2,2),sx=s.getContext('2d');sx.fillStyle='#f00';sx.fillRect(0,0,2,2);
+    x.filter=url;x.drawImage(s,0,0);
+    const px=x.getImageData(0,0,1,1).data;
+    urlFilterSupport=px[0]<8&&px[2]>247;
+  } catch { urlFilterSupport=false; }
+  return urlFilterSupport;
+}
+const filterIds=new Map();let filterSvg=null,filterSerial=0;
+function colorFilter(values) {
+  const key=values.map(v=>+v.toFixed(6)).join(' ');
+  let id=filterIds.get(key);
+  if(id){filterIds.delete(key);filterIds.set(key,id);return `url(#${id})`;}
+  if(!filterSvg) {
+    filterSvg=document.createElementNS(SVG_NS,'svg');filterSvg.setAttribute('aria-hidden','true');
+    Object.assign(filterSvg.style,{position:'absolute',width:'0',height:'0',overflow:'hidden'});
+    document.body.append(filterSvg);
+  }
+  id=`bb-cm-${++filterSerial}`;
+  const filter=document.createElementNS(SVG_NS,'filter');
+  for(const [k,v] of Object.entries({id,'color-interpolation-filters':'sRGB',filterUnits:'userSpaceOnUse',x:'-100000',y:'-100000',width:'200000',height:'200000'}))filter.setAttribute(k,v);
+  const fe=document.createElementNS(SVG_NS,'feColorMatrix');fe.setAttribute('type','matrix');fe.setAttribute('values',key);
+  filter.append(fe);filterSvg.append(filter);filterIds.set(key,id);
+  if(filterIds.size>512){const [oldKey,oldId]=filterIds.entries().next().value;filterIds.delete(oldKey);document.getElementById(oldId)?.remove();}
+  return `url(#${id})`;
+}
+/** Flash colour transform (multipliers, 0-255 offsets) as an feColorMatrix. */
+const cxFilter=cx=>colorFilter([cx[0],0,0,0,cx[4]/255, 0,cx[1],0,0,cx[5]/255, 0,0,cx[2],0,cx[6]/255, 0,0,0,cx[3],cx[7]/255]);
+/** Flash ColorMatrixFilter (offsets in 0-255) as an feColorMatrix. */
+const matrixFilter=m=>colorFilter(m.map((v,i)=>i%5===4?v/255:v));
+
 class LayerPool {
   constructor(){this.free=[];}
   acquire(w,h) {
     let canvas=this.free.pop();
-    if(!canvas)canvas=new OffscreenCanvas(1,1);
+    if(!canvas)canvas=urlFiltersSupported()?document.createElement('canvas'):new OffscreenCanvas(1,1);
     if(canvas.width<w||canvas.height<h){canvas.width=Math.max(canvas.width,w);canvas.height=Math.max(canvas.height,h);}
     const ctx=canvas.getContext('2d');
     ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.filter='none';
@@ -208,6 +315,85 @@ class LayerPool {
 class Renderer {
   constructor(def,player) {
     this.def=def;this.player=player;this.pool=new LayerPool();this.recolored=new Map();
+    // Flash bitmap-cache semantics: a filtered object's pixels depend only on
+    // its subtree state and linear transform, never on position or colour.
+    this.filterCache=new Map();this.cachedPixels=0;this.filterIds=new WeakMap();this.nextFilterId=0;
+  }
+  signature(child) {
+    const clip=child.clip;
+    if(!clip||clip.t.static)return String(child.symbol);
+    let s=`${child.symbol}@${clip.frame}[`;
+    for(const c of clip.list)s+=c.clip?`${c.entry.id}:${this.signature(c)},`:`${c.entry.id},`;
+    return s+']';
+  }
+  filterId(filters) {
+    let id=this.filterIds.get(filters);
+    if(id===undefined){id=++this.nextFilterId;this.filterIds.set(filters,id);}
+    return id;
+  }
+  remember(key,value) {
+    this.filterCache.set(key,value);this.cachedPixels+=value.w*value.h;
+    while(this.cachedPixels>FILTER_CACHE_PIXELS&&this.filterCache.size>1) {
+      const [oldKey,old]=this.filterCache.entries().next().value;
+      this.filterCache.delete(oldKey);this.cachedPixels-=old.w*old.h;
+    }
+  }
+  /** Filtered pixels of a child, positioned relative to its whole-pixel origin. */
+  filteredLayer(child,m,scale) {
+    const e=child.entry;
+    const key=`${this.signature(child)}|${m[0].toFixed(5)},${m[1].toFixed(5)},${m[2].toFixed(5)},${m[3].toFixed(5)}|${scale.toFixed(4)}|${this.filterId(e.F)}`;
+    const hit=this.filterCache.get(key);
+    if(hit){this.filterCache.delete(key);this.filterCache.set(key,hit);return hit;}
+    let pad=0;
+    for(const f of e.F)if(f.t==='glow'||f.t==='blur'||f.t==='shadow')pad+=Math.ceil(Math.max(f.bx,f.by)*scale*(f.q||1))+2;
+    const linear=[m[0],m[1],m[2],m[3],0,0];
+    const b=this.bounds(child,linear);
+    if(!b){const empty={w:0,h:0};this.remember(key,empty);return empty;}
+    const ox=Math.floor(b[0])-pad,oy=Math.floor(b[1])-pad,w=Math.ceil(b[2])+pad-ox,h=Math.ceil(b[3])+pad-oy;
+    if(w<=0||h<=0)return {w:0,h:0};
+    if(w*h>MAX_LAYER_PIXELS)return null;  // too large to cache: drawn clipped instead
+    let result=this.pool.acquire(w,h);
+    const plain={...child,entry:{...e,F:null,B:null,m:null,x:null}};
+    this.drawChild(result,plain,[m[0],m[1],m[2],m[3],-ox,-oy],null,false);
+    for(const f of e.F)result=this.applyFilter(result,f,w,h,scale);
+    const canvas=new OffscreenCanvas(w,h);
+    canvas.getContext('2d').drawImage(result.canvas,0,0,w,h,0,0,w,h);
+    this.pool.release(result);
+    const value={canvas,w,h,ox,oy,recolored:new Map()};
+    this.remember(key,value);
+    return value;
+  }
+  /** Uncached filtered pixels limited to the visible target (huge objects). */
+  clippedFilteredLayer(ctx,child,m,scale) {
+    const e=child.entry;
+    let pad=0;
+    for(const f of e.F)if(f.t==='glow'||f.t==='blur'||f.t==='shadow')pad+=Math.ceil(Math.max(f.bx,f.by)*scale*(f.q||1))+2;
+    const tx=Math.round(m[4]),ty=Math.round(m[5]);
+    const b=this.bounds(child,[m[0],m[1],m[2],m[3],tx,ty]);
+    if(!b)return {w:0,h:0};
+    const W=ctx.canvas.width,H=ctx.canvas.height;
+    const x0=Math.max(-pad,Math.floor(b[0])-pad),y0=Math.max(-pad,Math.floor(b[1])-pad);
+    const w=Math.min(W+pad,Math.ceil(b[2])+pad)-x0,h=Math.min(H+pad,Math.ceil(b[3])+pad)-y0;
+    if(w<=0||h<=0)return {w:0,h:0};
+    let result=this.pool.acquire(w,h);
+    this.drawChild(result,{...child,entry:{...e,F:null,B:null,m:null,x:null}},[m[0],m[1],m[2],m[3],tx-x0,ty-y0],null,false);
+    for(const f of e.F)result=this.applyFilter(result,f,w,h,scale);
+    const canvas=new OffscreenCanvas(w,h);
+    canvas.getContext('2d').drawImage(result.canvas,0,0,w,h,0,0,w,h);
+    this.pool.release(result);
+    return {canvas,w,h,ox:x0-tx,oy:y0-ty,recolored:new Map()};
+  }
+  recolorLayer(entry,cx) {
+    const key=cx.join(',');
+    let canvas=entry.recolored.get(key);
+    if(!canvas) {
+      canvas=new OffscreenCanvas(entry.w,entry.h);
+      const c=canvas.getContext('2d',{willReadFrequently:true});c.drawImage(entry.canvas,0,0);
+      this.colorTransformLayer(c,cx,entry.w,entry.h);
+      if(entry.recolored.size>=8)entry.recolored.delete(entry.recolored.keys().next().value);
+      entry.recolored.set(key,canvas);
+    }
+    return canvas;
   }
   /** Device-space bounds of a placed child (for sizing filter layers). */
   bounds(child,m) {
@@ -254,33 +440,35 @@ class Renderer {
   /** Children with filters or a blend mode render into their own layer. */
   drawIsolated(ctx,child,m,cx) {
     const e=child.entry,scale=this.player.deviceScale;
-    let pad=0;
-    for(const f of e.F||[])if(f.t==='glow'||f.t==='blur'||f.t==='shadow')pad+=Math.ceil(Math.max(f.bx,f.by)*scale*(f.q||1))+2;
-    let b=this.bounds(child,m);
+    if(e.F?.length) {
+      const layer=this.filteredLayer(child,m,scale)||this.clippedFilteredLayer(ctx,child,m,scale);
+      if(!layer.w)return;
+      let image=layer.canvas,alpha=1,filter='none';
+      if(isColorCx(cx)) {
+        if(cx[7]===0&&urlFiltersSupported())filter=cxFilter(cx);
+        else image=this.recolorLayer(layer,cx);
+      } else if(cx)alpha=cx[3];
+      ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=Math.max(0,Math.min(1,alpha));ctx.filter=filter;
+      ctx.globalCompositeOperation=BLEND_OPS[e.B||'normal']||'source-over';
+      ctx.drawImage(image,0,0,layer.w,layer.h,Math.round(m[4])+layer.ox,Math.round(m[5])+layer.oy,layer.w,layer.h);
+      ctx.restore();
+      return;
+    }
+    // Blend modes composite the child's own group against the backdrop.
+    const b=this.bounds(child,m);
     if(!b)return;
     const W=ctx.canvas.width,H=ctx.canvas.height;
-    const x0=Math.max(-pad,Math.floor(b[0])-pad),y0=Math.max(-pad,Math.floor(b[1])-pad);
-    const x1=Math.min(W+pad,Math.ceil(b[2])+pad),y1=Math.min(H+pad,Math.ceil(b[3])+pad);
-    const w=x1-x0,h=y1-y0;
+    const x0=Math.max(0,Math.floor(b[0])),y0=Math.max(0,Math.floor(b[1]));
+    const w=Math.min(W,Math.ceil(b[2]))-x0,h=Math.min(H,Math.ceil(b[3]))-y0;
     if(w<=0||h<=0)return;
     const layer=this.pool.acquire(w,h);
-    // Like Flash's bitmap cache: a filtered object is rendered at a whole-pixel
-    // offset, without colour transform, filtered, then takes the transform.
-    const filtered=Boolean(e.F?.length);
-    const shifted=filtered?[m[0],m[1],m[2],m[3],Math.round(m[4])-x0,Math.round(m[5])-y0]:[m[0],m[1],m[2],m[3],m[4]-x0,m[5]-y0];
     const plain={...child,entry:{...e,F:null,B:null,m:null,x:null}};
-    this.drawChild(layer,plain,shifted,filtered?null:cx,false);
-    let result=layer,alpha=1;
-    if(filtered) {
-      for(const f of e.F)result=this.applyFilter(result,f,w,h,scale);
-      if(cx&&(cx[0]!==1||cx[1]!==1||cx[2]!==1||cx[4]||cx[5]||cx[6]||cx[7]))this.colorTransformLayer(result,cx,w,h);
-      else if(cx)alpha=cx[3];
-    }
-    ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=Math.max(0,Math.min(1,alpha));
-    ctx.globalCompositeOperation=BLEND_OPS[e.B||'normal']||'source-over';
-    ctx.drawImage(result.canvas,0,0,w,h,x0,y0,w,h);
+    this.drawChild(layer,plain,[m[0],m[1],m[2],m[3],m[4]-x0,m[5]-y0],cx,false);
+    ctx.save();ctx.setTransform(1,0,0,1,0,0);
+    ctx.globalCompositeOperation=BLEND_OPS[e.B]||'source-over';
+    ctx.drawImage(layer.canvas,0,0,w,h,x0,y0,w,h);
     ctx.restore();
-    this.pool.release(result);
+    this.pool.release(layer);
   }
   blurSigma(amount,passes,scale) {
     // Flash box blur: width `amount` px, repeated `passes` times.
@@ -294,7 +482,11 @@ class Renderer {
       const out=this.pool.acquire(w,h);out.filter=`blur(${sigma}px)`;out.drawImage(src.canvas,0,0,w,h,0,0,w,h);out.filter='none';
       this.pool.release(src);return out;
     }
-    if(f.t==='cm')return this.colorMatrix(src,f.m,w,h);
+    if(f.t==='cm') {
+      if(!urlFiltersSupported())return this.colorMatrix(src,f.m,w,h);
+      const out=this.pool.acquire(w,h);out.filter=matrixFilter(f.m);out.drawImage(src.canvas,0,0,w,h,0,0,w,h);out.filter='none';
+      this.pool.release(src);return out;
+    }
     if(f.t!=='glow')return src;
     const strength=f.s;
     const out=this.pool.acquire(w,h);
@@ -374,10 +566,14 @@ class Renderer {
       const [,id,bm,repeat,smooth]=style;
       let image=this.def.bitmaps.get(id);
       if(!image)return null;
-      if(cx&&(cx[0]!==1||cx[1]!==1||cx[2]!==1||cx[4]||cx[5]||cx[6]||cx[7]))image=this.recolor(id,image,cx);
+      let filter='none';
+      if(isColorCx(cx)) {
+        if(cx[7]===0&&urlFiltersSupported())filter=cxFilter(cx);
+        else image=this.recolor(id,image,cx);
+      }
       const pattern=ctx.createPattern(image,repeat?'repeat':'no-repeat');
       pattern.setTransform(new DOMMatrix(bm));
-      return {pattern,smooth,alpha:cx&&!(cx[0]!==1||cx[1]!==1||cx[2]!==1||cx[4]||cx[5]||cx[6]||cx[7])?clamp(255*cx[3])/255:1};
+      return {pattern,smooth,matrix:bm,filter,alpha:cx&&!isColorCx(cx)?clamp(255*cx[3])/255:1};
     }
     const [,gm,,,stops,focal]=style;
     let grad;
@@ -386,7 +582,7 @@ class Renderer {
     for(const [ratio,...rgba] of stops)grad.addColorStop(ratio/255,color(rgba,cx));
     return {gradient:grad,matrix:gm};
   }
-  paint(ctx,path,style,m,maskMode,cx,stroke) {
+  paint(ctx,path,style,m,maskMode,cx,stroke,gpath=null) {
     const fs=this.fillStyle(ctx,stroke?stroke.fill:style,cx,maskMode);
     if(!fs)return;
     ctx.setTransform(m[0],m[1],m[2],m[3],m[4],m[5]);
@@ -401,15 +597,25 @@ class Renderer {
       return;
     }
     if(fs.pattern) {
-      const smoothing=ctx.imageSmoothingEnabled;ctx.imageSmoothingEnabled=fs.smooth;ctx.globalAlpha=fs.alpha;
+      // Unsmoothed fills stay pixelated when enlarged but are filtered when
+      // minified, matching the reference renderer's texture sampling.
+      const bm=fs.matrix,minified=Math.abs((m[0]*m[3]-m[1]*m[2])*(bm[0]*bm[3]-bm[1]*bm[2]))<1;
+      const smoothing=ctx.imageSmoothingEnabled;ctx.imageSmoothingEnabled=fs.smooth||minified;ctx.globalAlpha=fs.alpha;
+      if(fs.filter!=='none')ctx.filter=fs.filter;
       if(stroke){ctx.strokeStyle=fs.pattern;ctx.stroke(path);}else{ctx.fillStyle=fs.pattern;ctx.fill(path,'evenodd');}
+      if(fs.filter!=='none')ctx.filter='none';
       ctx.globalAlpha=1;ctx.imageSmoothingEnabled=smoothing;
       return;
     }
     const g=fs.matrix,det=g[0]*g[3]-g[1]*g[2];
     if(!det)return;
+    if(gpath&&!stroke) {
+      const t=mul(m,g);ctx.setTransform(t[0],t[1],t[2],t[3],t[4],t[5]);
+      ctx.fillStyle=fs.gradient;ctx.fill(gpath,'evenodd');
+      return;
+    }
+    // Gradient strokes (unused by the converted artwork) fall back to clipping.
     ctx.save();
-    if(stroke){ctx.strokeStyle='#000';}
     ctx.clip(path,'evenodd');
     ctx.transform(g[0],g[1],g[2],g[3],g[4],g[5]);
     ctx.fillStyle=fs.gradient;ctx.fillRect(-1e6,-1e6,2e6,2e6);
@@ -417,7 +623,7 @@ class Renderer {
   }
   drawShape(ctx,shape,m,cx,maskMode) {
     for(const group of shape.groups) {
-      for(const fill of group.fills)this.paint(ctx,fill.path,fill.style,m,maskMode,cx,null);
+      for(const fill of group.fills)this.paint(ctx,fill.path,fill.style,m,maskMode,cx,null,fill.gpath);
       for(const line of group.lines)this.paint(ctx,line.path,null,m,maskMode,cx,line.style);
     }
   }
@@ -427,7 +633,7 @@ class Renderer {
       const mask=root.list.find(c=>c.entry.n===rootMask.name);
       if(mask){this.drawMasked(ctx,root.list.filter(c=>c!==mask),[mask],rootMatrix,null,rootMask.alpha,rootMask.backdrop);return;}
     }
-    this.drawList(ctx,root.list,rootMatrix,IDENTITY_CX,false);
+    this.drawList(ctx,root.list,rootMatrix,null,false);
   }
 }
 
@@ -448,12 +654,14 @@ export class CanvasMoviePlayer {
       if(!Number.isInteger(frame))throw new Error('Missing artwork label.');
       this.root.goto(frame,this);
     }
-    this.raf=0;this.last=0;this.carry=0;this.deviceScale=1;this.cssSize=[0,0];
+    this.raf=0;this.last=0;this.carry=0;this.deviceScale=1;
     this.resizeObserver=new ResizeObserver(()=>this.resize());
   }
   complete(){if(!this.completed){this.completed=true;queueMicrotask(()=>this.onComplete?.());}}
   mount(host) {
     Object.assign(this.canvas.style,{position:'absolute',inset:'0',width:'100%',height:'100%',display:'block',pointerEvents:'none'});
+    const blend=CSS_BLEND[this.def.doc.rootBlend];
+    if(blend)this.canvas.style.mixBlendMode=blend;
     this.canvas.setAttribute('aria-hidden','true');
     host.append(this.canvas);this.resizeObserver.observe(this.canvas);this.resize();
   }
@@ -462,7 +670,7 @@ export class CanvasMoviePlayer {
     const dpr=globalThis.devicePixelRatio||1;
     const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));
     if(this.canvas.width!==w||this.canvas.height!==h){this.canvas.width=w;this.canvas.height=h;}
-    this.cssSize=[rect.width,rect.height];this.draw();
+    this.draw();
   }
   matrix() {
     const [x0,y0,x1,y1]=this.def.stage,sw=(x1-x0)/TWIPS,sh=(y1-y0)/TWIPS;
@@ -496,5 +704,6 @@ export class CanvasMoviePlayer {
   destroy() {
     this.pause();this.resizeObserver.disconnect();this.canvas.remove();
     this.canvas.width=this.canvas.height=0;this.renderer.recolored.clear();
+    this.renderer.filterCache.clear();this.renderer.cachedPixels=0;
   }
 }

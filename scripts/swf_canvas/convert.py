@@ -72,16 +72,7 @@ def rounded(o):
     return o
 
 
-def write_bitmap(bmp: dict, out_dir: str, written: dict) -> dict:
-    if bmp['kind'] == 'jpeg':
-        from PIL import Image
-        img = Image.open(io.BytesIO(bmp['data']))
-        img.load()
-        data, ext, size = bmp['data'], 'jpg', img.size
-    else:
-        buf = io.BytesIO()
-        bmp['img'].save(buf, 'WEBP', lossless=True, quality=60, method=4, exact=True)
-        data, ext, size = buf.getvalue(), 'webp', bmp['img'].size
+def store(data: bytes, ext: str, out_dir: str, written: dict) -> dict:
     digest = sha256(data)
     name = f'{digest}.{ext}'
     if name not in written:
@@ -90,7 +81,58 @@ def write_bitmap(bmp: dict, out_dir: str, written: dict) -> dict:
             with open(path, 'wb') as f:
                 f.write(data)
         written[name] = len(data)
-    return dict(url=f'/{OUT_REL}/bitmaps/{name}', sha256=digest, bytes=len(data), w=size[0], h=size[1])
+    return dict(url=f'/{OUT_REL}/bitmaps/{name}', sha256=digest, bytes=len(data))
+
+
+def lossless_webp(img) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, 'WEBP', lossless=True, quality=60, method=4, exact=True)
+    return buf.getvalue()
+
+
+def write_bitmap(bmp: dict, out_dir: str, written: dict) -> dict:
+    """JPEG data is stored byte-for-byte; a JPEG3 alpha plane becomes a separate
+    lossless mask (alpha channel only) that the player applies at load time."""
+    from PIL import Image
+    if bmp['kind'] in ('jpeg', 'jpeg+alpha'):
+        img = Image.open(io.BytesIO(bmp['data']))
+        img.load()
+        entry = store(bmp['data'], 'jpg', out_dir, written)
+        entry.update(w=img.size[0], h=img.size[1])
+        if bmp['kind'] == 'jpeg+alpha':
+            zero = Image.new('L', img.size, 0)
+            mask = Image.merge('RGBA', (zero, zero, zero, bmp['alpha']))
+            entry['alpha'] = store(lossless_webp(mask), 'webp', out_dir, written)
+        return entry
+    entry = store(lossless_webp(bmp['img']), 'webp', out_dir, written)
+    entry.update(w=bmp['img'].size[0], h=bmp['img'].size[1])
+    return entry
+
+
+def root_blend(root: dict):
+    """If every rendered root placement uses the same non-normal blend mode,
+    return it. Such movies are effects drawn over other UI (for example the
+    level flames over the level badge); in Flash they blend with that UI, so
+    the player applies the mode to its canvas element instead of an empty
+    canvas, and the placements themselves are drawn normally."""
+    modes, state = set(), {}
+    for frame in root['f']:
+        for op in frame:
+            if op['o'] == 'r':
+                state.pop(op['d'], None)
+                continue
+            entry = dict(state.get(op['d'], {})) if not ('c' in op and not op.get('mv')) else {}
+            entry.update(op)
+            state[op['d']] = entry
+            if not entry.get('k'):
+                modes.add(entry.get('B', 'normal'))
+    if len(modes) != 1 or 'normal' in modes or 'layer' in modes:
+        return None
+    mode = modes.pop()
+    for frame in root['f']:
+        for op in frame:
+            op.pop('B', None)
+    return mode
 
 
 def convert(raw: bytes, swf_sha: str, out_dir: str, written: dict) -> dict:
@@ -125,6 +167,8 @@ def convert(raw: bytes, swf_sha: str, out_dir: str, written: dict) -> dict:
     )
     if script:
         doc['script'] = script
+    elif (blend := root_blend(root)):
+        doc['rootBlend'] = blend
     return rounded(doc)
 
 

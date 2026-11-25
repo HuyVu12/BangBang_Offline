@@ -1,32 +1,30 @@
-import {loadLocalRuffleRuntime,destroyLocalRufflePlayer,rememberLocalRuffleContexts} from './m82_swf_player.js';
-import {bindCrystalRewardIcons,crystalQualityFrame} from './m84_crystal_reward_data.js';
+import {CanvasMoviePlayer,loadCanvasMovie} from './m90_canvas_movie.js';
+import {crystalRewardHolderSymbols,crystalQualityFrame} from './m84_crystal_reward_data.js';
 import {NativeEffectClock} from './m83_effect_timeline.js';
 import {crystalRewardLayout,positionCrystalRewardLayer} from './m88_crystal_reward_layout.js';
 
-// Catalog flags cannot authorize an arbitrary scripted SWF. These exact two
-// source-audited viewing copies differ only in the native consumer's branch.
+// Catalog flags cannot authorize an arbitrary movie. These exact two
+// source-audited viewing copies differ only in the native consumer's branch;
+// they play from their converted canvas data (scripts/swf_canvas), whose
+// frame scripts are reproduced from the audited descriptor.
 // M18 replaces the eleven empty LV5 bitmap/shape pairs with supplied Flash
 // PNGs; every script, placement, sprite and timeline byte remains unchanged.
 // M30 adds only three display tags: the exact existing craft backdrop PNG,
 // its bitmap shape and unused depth0 placement. Native ADD/OVERLAY artwork
-// must blend against that backdrop, not an isolated transparent WebGL canvas.
+// must blend against that backdrop, not an isolated transparent canvas.
 // Every M18 script, sprite, holder and frame remains byte-identical.
 const CATALOG_SHA='ab7f7b6e293a2c329bf0b526ae70e8940501113896dbdfb707f4b78eef38e506';
 const MOVIE_PINS=Object.freeze({
   one:'28c3c82b1fe05957256c54fcbff32501e3406c0637d31a4832dbd48e10d8deed',
   five:'3fcf6cf897b85cf0d3d23e762dc1c40c9a8091a5fdb9f9ec9db422cbede88cc0',
 });
-const COMPLETE='M84_CRYSTAL_REWARD_COMPLETE';
 const ROOT=new URL('./',import.meta.url);
-const RUFFLE_ROOT=new URL('./vendor_m82/ruffle-0.7.1/',import.meta.url);
 let catalogPromise;
 
 async function digest(data){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');}
 async function verifiedBytes(asset,kind,signal,pin=asset.sha256) {
   const url=new URL(asset.url,ROOT);
-  const suffix=kind==='movies'?'swf':'png';
-  const namespace=kind==='movies'?'assets/m81330/crystals':'assets_m84/crystals';
-  if(url.origin!==location.origin||url.pathname!==`/html5/${namespace}/${kind}/${pin}.${suffix}`||asset.sha256!==pin)
+  if(url.origin!==location.origin||url.pathname!==`/html5/assets_m84/crystals/${kind}/${pin}.png`||asset.sha256!==pin)
     throw new Error('Unexpected crystal presentation resource.');
   const response=await fetch(url,{signal,cache:'force-cache',credentials:'same-origin'});
   if(!response.ok)throw new Error('Crystal presentation resource is unavailable.');
@@ -87,39 +85,27 @@ export class M84CrystalReward {
     this.started=true;const serial=++this.serial;this.controller=new AbortController();
     let player;
     try {
-      const [catalog,runtime]=await Promise.all([rewardCatalog(),loadLocalRuffleRuntime()]);
+      const catalog=await rewardCatalog();
       if(this.disposed||serial!==this.serial)return;
       this.catalog=catalog;const branch=this.root.dataset.branch,template=catalog.templates[branch];
-      const input=await verifiedBytes(template,'movies',this.controller.signal,MOVIE_PINS[branch]);
+      const pin=MOVIE_PINS[branch];
+      if(template?.sha256!==pin)throw new Error('Unexpected crystal presentation resource.');
+      const holders=crystalRewardHolderSymbols(this.items,catalog);
+      const definition=await loadCanvasMovie(pin,this.controller.signal);
       if(this.disposed||serial!==this.serial)return;
-      const bytes=bindCrystalRewardIcons(input,this.items,catalog);
       this.root.dataset.sourceStartFrame=String(template.sourceStartFrame);
       this.root.dataset.sourceEndFrame=String(template.sourceEndFrame);
       this.root.dataset.sourceSha256=catalog.source.rootSourceSha256;
-      player=runtime.createPlayer();this.player=player;player.tabIndex=-1;player.setAttribute('aria-hidden','true');
-      Object.assign(player.style,{position:'absolute',inset:'0',width:'100%',height:'100%',display:'block',
-        visibility:'hidden',pointerEvents:'none',background:'transparent'});
-      this.movieHost.append(player);const api=player.ruffle(1);let readyOnce=false;
-      const observe=value=>{if(String(value).trim()===COMPLETE&&!this.disposed&&serial===this.serial)this.finish('native-complete');};
-      const ready=()=>{
-        if(readyOnce||this.disposed||serial!==this.serial)return;readyOnce=true;
-        api.traceObserver=observe;api.volume=0;player.style.visibility='visible';api.resume();
-        this.root.dataset.state='playing';this.root.dataset.startedAt=String(performance.now());
-        this.status.textContent='';this.root.focus({preventScroll:true});
-      };
-      player.addEventListener('loadeddata',()=>{rememberLocalRuffleContexts(player);ready();},{once:true});
-      await api.load({data:bytes,swfFileName:'crystal_reward.swf',publicPath:RUFFLE_ROOT.href,
-        autoplay:'off',unmuteOverlay:'hidden',splashScreen:false,contextMenu:'off',showSwfDownload:false,
-        allowFullscreen:false,allowScriptAccess:false,allowNetworking:'none',openUrlMode:'deny',
-        polyfills:false,compatibilityRules:false,backgroundExecutionMode:'suspend',wmode:'transparent',
-        letterbox:'off',scale:'showAll',salign:'LT',forceScale:true,forceAlign:true,logLevel:'error'});
-      rememberLocalRuffleContexts(player);
-      if(this.disposed||serial!==this.serial){destroyLocalRufflePlayer(player);return;}
-      api.traceObserver=observe;if(api.readyState>=2)ready();
+      player=new CanvasMoviePlayer(definition,{holders,onComplete:()=>{
+        if(!this.disposed&&serial===this.serial)this.finish('native-complete');
+      }});
+      this.player=player;player.mount(this.movieHost);player.play();
+      this.root.dataset.state='playing';this.root.dataset.startedAt=String(performance.now());
+      this.status.textContent='';this.root.focus({preventScroll:true});
       // Quality is decorative and never delays or changes the accepted reward.
       this.prepareQuality(serial).catch(error=>{if(!this.disposed)this.root.dataset.qualityError=String(error.message||error);});
     }catch(error){
-      if(player)destroyLocalRufflePlayer(player);
+      player?.destroy();
       if(!this.disposed&&serial===this.serial){this.player=null;this.fallback(error);}
     }
   }
@@ -201,7 +187,7 @@ export class M84CrystalReward {
     if(this.disposed)return;this.disposed=true;++this.serial;this.controller?.abort();
     if(this.qualityFrame)cancelAnimationFrame(this.qualityFrame);this.qualityFrame=0;
     this.qualityCanvas?.remove();this.qualityCanvas=null;
-    destroyLocalRufflePlayer(this.player);this.player=null;
+    this.player?.destroy();this.player=null;
     for(const image of this.qualityImages.values())image.close?.();this.qualityImages.clear();
     this.root.remove();this.onClose=()=>{};
   }

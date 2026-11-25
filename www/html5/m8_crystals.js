@@ -461,8 +461,8 @@ export class M8Crystals {
       this.recommendPortrait=this.assets.portraitForTank?.(tank,{size:100,animate:true})||element('span');
     }
     if(this.nativePanel){
-      // Ruffle custom elements destroy their player on disconnect. Keep the
-      // loaded ancestor tree stable while rows, levels and draft counts change.
+      // Keep the playing artwork's ancestor tree stable while rows, levels and
+      // draft counts change, so its animation does not restart.
       this.position(this.recommendPortrait,25,139,100,100);
       this.recommendPortrait.style.pointerEvents='none';
       this.recommendPortrait.style.zIndex='2';
