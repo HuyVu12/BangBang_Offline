@@ -285,19 +285,30 @@ export class M8UI {
   buildLogin() {
     this.content.append(this.art('lobby.background',0,0,{width:1000,height:600}),this.art('lobby.platform',0,0));
     const box=place(element('form',null,'m8-login m8-panel'),320,110,360,340);
-    box.append(element('h1','BANG BANG'),element('p','Đăng nhập để vào sảnh','m8-subtitle'));
+    const subtitle=element('p','Đăng nhập để vào sảnh','m8-subtitle');
+    box.append(element('h1','BANG BANG'),subtitle);
     this.loginUser=textInput('',{placeholder:'Tài khoản',maxLength:32});this.loginUser.autocomplete='username';
     this.loginUser.required=true;this.loginUser.dataset.testid='m8-username';
     this.loginPassword=textInput('',{placeholder:'Mật khẩu',type:'password'});this.loginPassword.autocomplete='current-password';
     this.loginPassword.required=true;this.loginPassword.dataset.testid='m8-password';
     this.loginButton=actionButton('Vào game',null,{className:'primary',testId:'m8-login'});this.loginButton.type='submit';
-    // Invite code: shown only after the server says a new account needs one.
+    // Registration: a new account needs the server's invite code (if one is
+    // configured). The switch reveals it; the server also asks for it when an
+    // unknown name logs in.
     this.loginCode=textInput('',{placeholder:'Mã đăng ký',maxLength:64});this.loginCode.autocomplete='off';
     this.loginCode.dataset.testid='m8-registration-code';
-    const codeField=field('Mã đăng ký (tạo tài khoản mới)',this.loginCode);
-    const showCode=shown=>{codeField.hidden=!shown;this.loginCode.required=shown;place(box,320,shown?80:110,360,shown?405:340);};
+    const codeField=field('Mã đăng ký',this.loginCode);
+    const switcher=actionButton('',()=>{showCode(codeField.hidden);(codeField.hidden?this.loginUser:this.loginCode).focus();},
+      {className:'m8-login-switch',testId:'m8-login-switch'});
+    const showCode=shown=>{
+      codeField.hidden=!shown;this.loginCode.required=shown;
+      this.loginButton.textContent=shown?'Đăng ký & vào game':'Vào game';
+      subtitle.textContent=shown?'Tạo tài khoản mới':'Đăng nhập để vào sảnh';
+      switcher.textContent=shown?'Đã có tài khoản? Đăng nhập':'Chưa có tài khoản? Đăng ký';
+      place(box,320,shown?70:95,360,shown?430:365);
+    };
     showCode(Boolean(this.client.registrationRequired));
-    box.append(field('Tài khoản',this.loginUser),field('Mật khẩu',this.loginPassword),codeField,this.loginButton);
+    box.append(field('Tài khoản',this.loginUser),field('Mật khẩu',this.loginPassword),codeField,this.loginButton,switcher);
     box.onsubmit=event=>{event.preventDefault();const username=this.loginUser.value.trim(),password=this.loginPassword.value;
       const code=codeField.hidden?'':this.loginCode.value.trim();
       this.loginPassword.value='';

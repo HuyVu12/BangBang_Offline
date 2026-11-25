@@ -56,6 +56,8 @@ body :is(.m8-shell,.m81-settings,.m8-account) select option:disabled{background:
 .m8-login .m8-subtitle{text-align:center;margin:10px 0 22px;color:#b8e3ff}
 .m8-login .m8-field{display:block;margin:14px 0}.m8-login .m8-field span{display:block;margin-bottom:5px}
 .m8-login input{width:100%;height:37px}.m8-login .primary{width:100%;height:42px;margin-top:12px}
+.m8-login .m8-login-switch{display:block;width:100%;margin-top:10px;padding:4px;border:0;background:none;box-shadow:none;color:#b8e3ff;font-size:13px;text-decoration:underline;cursor:pointer}
+.m8-login .m8-login-switch:hover,.m8-login .m8-login-switch:focus-visible{color:#fff7d2}
 .m8-portrait{position:relative;display:inline-block;flex:none;overflow:hidden;pointer-events:none;vertical-align:middle;contain:layout paint;user-select:none}
 .m8-portrait-content{position:absolute;left:0;top:0;width:200px;height:200px;transform-origin:0 0}
 .m8-portrait-layer,.m8-portrait-bitmap{position:absolute;left:0;top:0;max-width:none;background-repeat:no-repeat;image-rendering:auto}
