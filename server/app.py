@@ -53,6 +53,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('X-Frame-Options', 'DENY')
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        elif path.endswith(('/', '.html')):
+            # Pages carry the versioned module URLs: always revalidate them so
+            # a new build reaches players without a forced reload (304 if same).
+            self.send_header('Cache-Control', 'no-cache')
         super().end_headers()
 
     def do_HEAD(self) -> None:
