@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import datetime
+import email.utils
+import gzip
 import os
 import json
 import logging
@@ -38,6 +41,44 @@ from server_logging import configure, get_logger, LEVELS
 log = get_logger('http')
 
 STORE = Store()
+
+# Text assets (the HTML5 catalogs alone are ~118 MB) are sent gzip-compressed
+# when the browser accepts it: a friend joining through a tunnel then costs
+# the host's upload ~15x less. Compressed bodies are cached by path + mtime.
+COMPRESSIBLE = ('.json', '.js', '.css', '.html', '.xml', '.txt', '.svg', '.cub')
+GZIP_CACHE_BYTES = 48 * 1024 * 1024
+_gzip_cache: dict = {}
+_gzip_lock = threading.Lock()
+
+
+def _gzip_body(path: str, stat: os.stat_result) -> bytes:
+    key = (stat.st_mtime_ns, stat.st_size)
+    with _gzip_lock:
+        hit = _gzip_cache.get(path)
+        if hit and hit[0] == key:
+            _gzip_cache[path] = _gzip_cache.pop(path)  # most recently used
+            return hit[1]
+    with open(path, 'rb') as f:
+        body = gzip.compress(f.read(), compresslevel=6, mtime=0)
+    with _gzip_lock:
+        _gzip_cache[path] = (key, body)
+        while sum(len(v[1]) for v in _gzip_cache.values()) > GZIP_CACHE_BYTES and len(_gzip_cache) > 1:
+            _gzip_cache.pop(next(iter(_gzip_cache)))
+    return body
+
+
+def _prewarm_gzip() -> None:
+    """Compress the large client files in the background at startup, so the
+    first player through a tunnel does not wait for it."""
+    html5 = WWW / 'html5'
+    files = [p for p in html5.iterdir() if p.is_file() and p.suffix in ('.json', '.js', '.css')]
+    for path in sorted(files, key=lambda p: p.stat().st_size, reverse=True):
+        try:
+            stat = path.stat()
+            if stat.st_size >= 1024:
+                _gzip_body(str(path), stat)
+        except OSError:
+            continue
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -85,6 +126,46 @@ class Handler(SimpleHTTPRequestHandler):
     def log_error(self, fmt: str, *args) -> None:
         # The status/path is recorded once by log_request().
         log.debug('[http] ' + fmt, *args)
+
+    def _send_compressed(self) -> bool:
+        """Serve a static text file gzip-encoded; False lets the default handler run."""
+        if 'gzip' not in (self.headers.get('Accept-Encoding') or '').lower() or self.headers.get('Range'):
+            return False
+        path = self.translate_path(self.path)
+        if os.path.isdir(path):
+            path = os.path.join(path, 'index.html')
+        if not path.lower().endswith(COMPRESSIBLE):
+            return False
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return False
+        if stat.st_size < 1024:
+            return False
+        since = self.headers.get('If-Modified-Since')
+        if since and not self.headers.get('If-None-Match'):
+            try:
+                when = email.utils.parsedate_to_datetime(since)
+            except (TypeError, ValueError, IndexError, OverflowError):
+                when = None
+            if when is not None:
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=datetime.timezone.utc)
+                modified = datetime.datetime.fromtimestamp(stat.st_mtime, datetime.timezone.utc).replace(microsecond=0)
+                if modified <= when:
+                    self.send_response(304)
+                    self.end_headers()
+                    return True
+        body = _gzip_body(path, stat)
+        self.send_response(200)
+        self.send_header('Content-Type', self.guess_type(path))
+        self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Last-Modified', self.date_time_string(stat.st_mtime))
+        self.end_headers()
+        self.wfile.write(body)
+        return True
 
     def _json(self, code: int, obj: dict, set_cookie: str | None = None, clear_cookie: bool = False) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -160,6 +241,8 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path in ("/", "/index.html"):
             self.path = "/index.html"
+            if self._send_compressed():
+                return
             return super().do_GET()
 
         file_path = WWW / path.lstrip("/")
@@ -203,6 +286,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(empty_xml)
                 return
 
+        if self._send_compressed():
+            return
         return super().do_GET()
 
     def do_POST(self) -> None:
@@ -319,6 +404,7 @@ def main() -> None:
         print('[admin] Local gift-mail admin: http://127.0.0.1:' + str(args.port) + '/admin/buff/')
         print('[admin] Operator key file (open locally, never share): ' + str(key_path))
     start_side_servers(args.html5_local, args.native_port)
+    threading.Thread(target=_prewarm_gzip, name='gzip-prewarm', daemon=True).start()
     if not args.html5_local:
         start_https(args.bind, args.https_port)
 

@@ -1,5 +1,6 @@
 # Generated local files; the bundled main database is intentionally included.
 /data/admin_buff.key
+/data/registration_code.txt
 /data/certs/
 /data/packet_log/
 /data/*.sqlite3-wal
