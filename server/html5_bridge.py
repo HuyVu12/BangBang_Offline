@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
+import os
 import secrets
 import socket
 import ssl
@@ -118,6 +120,27 @@ def _validate_close(payload):
             raise WebSocketError("Invalid close text", 1007) from exc
 
 
+TRUSTED_PROXIES_ENV = "BB_TRUSTED_PROXIES"
+
+
+def _request_scheme(handler):
+    """Scheme the browser used. Behind a TLS-terminating reverse proxy the
+    socket is plain HTTP; X-Forwarded-Proto is honoured only when the peer is
+    inside a network listed in BB_TRUSTED_PROXIES (comma separated CIDRs)."""
+    if isinstance(handler.connection, ssl.SSLSocket):
+        return "https"
+    networks = [n.strip() for n in os.environ.get(TRUSTED_PROXIES_ENV, "").split(",") if n.strip()]
+    if not networks:
+        return "http"
+    try:
+        peer = ipaddress.ip_address(handler.client_address[0])
+        trusted = any(peer in ipaddress.ip_network(n, strict=False) for n in networks)
+    except ValueError:
+        return "http"
+    proto = (handler.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    return proto if trusted and proto in ("http", "https") else "http"
+
+
 def _same_origin(handler):
     origin = handler.headers.get("Origin")
     host = handler.headers.get("Host", "")
@@ -125,7 +148,7 @@ def _same_origin(handler):
         return False
     try:
         parsed = urlsplit(origin)
-        scheme = "https" if isinstance(handler.connection, ssl.SSLSocket) else "http"
+        scheme = _request_scheme(handler)
         return (parsed.scheme == scheme and parsed.netloc.lower() == host.lower()
                 and parsed.username is None and not parsed.path.rstrip("/")
                 and not parsed.query and not parsed.fragment)
