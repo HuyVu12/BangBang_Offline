@@ -291,9 +291,20 @@ export class M8UI {
     this.loginPassword=textInput('',{placeholder:'Mật khẩu',type:'password'});this.loginPassword.autocomplete='current-password';
     this.loginPassword.required=true;this.loginPassword.dataset.testid='m8-password';
     this.loginButton=actionButton('Vào game',null,{className:'primary',testId:'m8-login'});this.loginButton.type='submit';
-    box.append(field('Tài khoản',this.loginUser),field('Mật khẩu',this.loginPassword),this.loginButton);
+    // Invite code: shown only after the server says a new account needs one.
+    this.loginCode=textInput('',{placeholder:'Mã đăng ký',maxLength:64});this.loginCode.autocomplete='off';
+    this.loginCode.dataset.testid='m8-registration-code';
+    const codeField=field('Mã đăng ký (tạo tài khoản mới)',this.loginCode);
+    const showCode=shown=>{codeField.hidden=!shown;this.loginCode.required=shown;place(box,320,shown?80:110,360,shown?405:340);};
+    showCode(Boolean(this.client.registrationRequired));
+    box.append(field('Tài khoản',this.loginUser),field('Mật khẩu',this.loginPassword),codeField,this.loginButton);
     box.onsubmit=event=>{event.preventDefault();const username=this.loginUser.value.trim(),password=this.loginPassword.value;
-      this.loginPassword.value='';this.run(()=>this.client.login(username,password));};this.content.append(box);
+      const code=codeField.hidden?'':this.loginCode.value.trim();
+      this.loginPassword.value='';
+      this.run(()=>this.client.login(username,password,code)).then(()=>{
+        if(!this.client.registrationRequired||!box.isConnected)return;
+        showCode(true);this.loginPassword.value=password;this.loginCode.value='';this.loginCode.focus();
+      });};this.content.append(box);
   }
   buildLobby() {
     this.lobbyKey='';

@@ -1,6 +1,6 @@
 {
-  "build": "m90-canvas-artwork-620f7471e95e7455fa17",
-  "bundleSha256": "620f7471e95e7455fa17198048f0faef7b1099ef28298da350ebbb6d1b9fd4de",
+  "build": "m90-canvas-artwork-e1a0f5f4c804ec9fd51c",
+  "bundleSha256": "e1a0f5f4c804ec9fd51c655817b8a82ffd28ef50906072062917fa4c5aaa163d",
   "catalogs": {
     "m3_asset_catalog.json": "88fe20b8d03bd034cf26fb5cb72beedbb5cda049d6e2614c5baecc15368e42b3",
     "m4_asset_catalog.json": "63b29f1496e407b3998a184b9bd862ca5f41543e233ff71df1b15443b34c318f",
@@ -250,10 +250,10 @@
     "m8_garage.js": "e903cc56467e6fff7954d6171e939ffed34a26816102f77a26786634b676b1cf",
     "m8_meta_protocol.js": "15a25a769f65f1acb6e01ba79c9c036b32589b77ea5842da2d337f424e26bfb7",
     "m8_meta_state.js": "eef66ceb846acae9b72a958df1dc8297e9f0d16e383e2ffd0edd6fed05cdc704",
-    "m8_ui.js": "8f680cf06b89b1cd90640e78e016f4b028e039a18925fbe5aaa7fde8a7b73bc8",
+    "m8_ui.js": "b744ebf6167c0f3677fbf82b4f092c8698bd2a02f3af8499c0700144d644086a",
     "m8_ui_helpers.js": "f0bcba3562d898f921e4bdc304f7441ff60da0c991e84a5ddf158ca3b3ad6a5c",
     "m90_canvas_movie.js": "3631827cfe1bbc286c40ece0bc14e61c0a720ed84315fa3ad49776410b0bd7b5",
-    "net.js": "f7a05159d23cff238cf3f01136b0e7d2f20e6ee8c030556cfd07da1b0b1a2782",
+    "net.js": "e5a5ae5c8a6fe3fe1e578bbf81c62f2ac41b6091698855f300fcc504f29f7a8d",
     "protocol.js": "f2e57eac0f4e045a44278c8743107a60659051396a3f1b180f2d6a3f81b0e66d",
     "protocol_m3.js": "1f030915eeebdf6481c6f70a056cae9c900025b6402484dc81019995cdc87435",
     "protocol_m4.js": "b455c4f692e35ce972ad27b9779ac0b6fbad4f53726405680f9dc59f54a619a0",

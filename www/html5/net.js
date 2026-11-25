@@ -182,19 +182,22 @@ export class LobbyConnection {
     this.update();
   }
 
-  async login(username, password) {
+  async login(username, password, registrationCode = '') {
     const generation = ++this.generation;
     await this.closeChannels();
     if (generation !== this.generation) return false;
     this.state = this.emptyState();
     this.phase('web', 'Đang xác thực tài khoản…');
     let result;
-    try { result = await webRequest('/api/login', {username, password}); }
+    const body = registrationCode ? {username, password, registrationCode} : {username, password};
+    try { result = await webRequest('/api/login', body); }
     catch (error) {
       if (generation === this.generation) this.phase('error', error.message);
       return false;
     }
     if (generation !== this.generation) return false;
+    // A shared server may require an invite code before creating an account.
+    this.registrationRequired = !result.success && Boolean(result.needsRegistrationCode);
     if (!result.success) { this.phase('error', result.message || 'Đăng nhập thất bại.'); return false; }
     // /api/session mints a separate native token. Using the /api/login token in
     // C51 would shorten the row containing the browser cookie to five minutes.

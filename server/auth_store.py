@@ -1,6 +1,8 @@
 """Existing local web login semantics, persisted transactionally in SQLite."""
 import hashlib
+import os
 import secrets
+import threading
 import time
 from storage import connection
 from account_lifecycle import account_lock, blocked, valid_user
@@ -10,9 +12,34 @@ def hash_pw(password, salt):
     return hashlib.sha256((salt+password).encode('utf-8')).hexdigest()
 
 
+# Optional invite code for creating accounts on a shared server. Set it only in
+# the server's environment (never in the repository); unset keeps the original
+# single-machine behaviour where a first login creates the account.
+REGISTRATION_CODE_ENV = 'BB_REGISTRATION_CODE'
+CODE_ATTEMPTS_PER_MINUTE = 5
+
+
 class Store:
     def __init__(self, path=None):
         self.path = path
+        self._code_failures = []
+        self._code_lock = threading.Lock()
+
+    def _registration_allowed(self, code):
+        required = os.environ.get(REGISTRATION_CODE_ENV, '')
+        if not required:
+            return True, None
+        now = time.time()
+        with self._code_lock:
+            self._code_failures = [t for t in self._code_failures if now - t < 60]
+            if len(self._code_failures) >= CODE_ATTEMPTS_PER_MINUTE:
+                return False, 'Nhập sai mã đăng ký quá nhiều lần. Thử lại sau 1 phút.'
+            if not code:
+                return False, 'Tài khoản chưa tồn tại. Nhập mã đăng ký để tạo tài khoản mới.'
+            if not secrets.compare_digest(code.encode('utf-8'), required.encode('utf-8')):
+                self._code_failures.append(now)
+                return False, 'Mã đăng ký không đúng.'
+        return True, None
 
     def _mint(self, db, username):
         if not valid_user(db, username):
@@ -21,7 +48,7 @@ class Store:
         db.execute('INSERT INTO sessions VALUES (?,?,?,?)',(token,username,cookie,time.time()+300))
         return token,cookie
 
-    def login(self, username, password):
+    def login(self, username, password, registration_code=''):
         username = username.strip()
         # Explicit local test account requested by the owner. It still has a
         # stored salted password and follows the same session/identity checks.
@@ -34,6 +61,9 @@ class Store:
                 return {'success':False,'message':'Tài khoản đã bị xóa. Liên hệ quản trị local.'}
             user = db.execute('SELECT salt,pw FROM users WHERE username=?',(username,)).fetchone()
             if user is None:
+                allowed, message = self._registration_allowed(registration_code)
+                if not allowed:
+                    return {'success': False, 'needsRegistrationCode': True, 'message': message}
                 salt = secrets.token_hex(8)
                 db.execute('INSERT INTO users VALUES (?,?,?,?)',
                            (username,salt,hash_pw(password,salt),int(time.time())))
